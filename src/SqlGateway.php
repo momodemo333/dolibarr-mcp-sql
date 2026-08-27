@@ -143,7 +143,9 @@ class SqlGateway
 				'rows' => $rows,
 				'row_count' => count($rows),
 				'truncated' => $truncated,
-				'duration_ms' => (int) round((microtime(true) - $started) * 1000),
+				// Kept fractional: rounded to an int, every fast query reported 0 ms,
+				// which reads as a timer that was never wired.
+				'duration_ms' => round((microtime(true) - $started) * 1000, 2),
 				'bytes' => $bytes,
 			);
 		} finally {
@@ -192,8 +194,21 @@ class SqlGateway
 			$types = 's';
 
 			if (is_string($tableFilter) && $tableFilter !== '') {
-				$sql .= ' AND TABLE_NAME LIKE ?';
-				$params[] = $tableFilter.'%';
+				// An exact table name means that table, not everything starting
+				// with it. Asking for "llx_facture" used to return llx_facture,
+				// llx_facturedet, llx_facture_extrafields and a dozen more —
+				// tens of thousands of characters for a one-table question, and
+				// large enough to break a client's response limit.
+				//
+				// The prefix behaviour is kept for a name that matches nothing
+				// exactly, which is what makes "llx_fact" still useful.
+				if ($this->tableExistsExactly($link, $tableFilter)) {
+					$sql .= ' AND TABLE_NAME = ?';
+					$params[] = $tableFilter;
+				} else {
+					$sql .= ' AND TABLE_NAME LIKE ?';
+					$params[] = $tableFilter.'%';
+				}
 				$types .= 's';
 			}
 			$sql .= ' ORDER BY TABLE_NAME ASC, ORDINAL_POSITION ASC';
@@ -230,6 +245,127 @@ class SqlGateway
 			$stmt->close();
 
 			return array('tables' => $tables, 'truncated' => $truncated);
+		} finally {
+			$this->disconnect();
+		}
+	}
+
+	/**
+	 * Names of every readable table, without their columns.
+	 *
+	 * Reads information_schema.TABLES rather than COLUMNS. Answering "what is in
+	 * this database" through the columns view meant building ~380 KB and then
+	 * cutting it at 200 tables in alphabetical order, so a caller asking the
+	 * broad question got a silently incomplete answer that stopped in the "e"s.
+	 * Names alone are a few kilobytes for a whole instance, so nothing needs
+	 * truncating.
+	 *
+	 * @param  callable $isTableAllowed Predicate applied to each table name
+	 * @return array<int, string>
+	 * @throws Exception
+	 */
+	public function listTables($isTableAllowed)
+	{
+		$link = $this->connect();
+
+		try {
+			$stmt = $link->prepare(
+				'SELECT TABLE_NAME FROM information_schema.TABLES'
+				.' WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME ASC'
+			);
+			if ($stmt === false) {
+				throw new Exception('Could not prepare the table list query.');
+			}
+			$database = $this->database;
+			$stmt->bind_param('s', $database);
+			if (!$stmt->execute()) {
+				throw new Exception('Could not list the tables.');
+			}
+
+			$result = $stmt->get_result();
+			$tables = array();
+			while ($row = $result->fetch_assoc()) {
+				$name = (string) $row['TABLE_NAME'];
+				if (call_user_func($isTableAllowed, $name)) {
+					$tables[] = $name;
+				}
+			}
+			$stmt->close();
+
+			return $tables;
+		} finally {
+			$this->disconnect();
+		}
+	}
+
+	/**
+	 * Does a table with exactly this name exist?
+	 *
+	 * @param  mysqli $link  Open connection
+	 * @param  string $table Candidate name
+	 * @return bool
+	 */
+	private function tableExistsExactly($link, $table)
+	{
+		$stmt = $link->prepare(
+			'SELECT 1 FROM information_schema.TABLES'
+			.' WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? LIMIT 1'
+		);
+		if ($stmt === false) {
+			return false;
+		}
+		$database = $this->database;
+		$name = (string) $table;
+		$stmt->bind_param('ss', $database, $name);
+		if (!$stmt->execute()) {
+			$stmt->close();
+
+			return false;
+		}
+		$exists = $stmt->get_result()->fetch_row() !== null;
+		$stmt->close();
+
+		return $exists;
+	}
+
+	/**
+	 * Column names of a single table, for SELECT * validation.
+	 *
+	 * Deliberately narrow and cheap: one prepared statement, bound parameters,
+	 * names only. describeSchema() would work but returns types, nullability
+	 * and keys for a whole prefix — far more than this question needs.
+	 *
+	 * @param  string $table Exact table name
+	 * @return array<int, string>
+	 * @throws Exception
+	 */
+	public function listColumns($table)
+	{
+		$link = $this->connect();
+
+		try {
+			$stmt = $link->prepare(
+				'SELECT COLUMN_NAME FROM information_schema.COLUMNS'
+				.' WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?'
+			);
+			if ($stmt === false) {
+				throw new Exception('Could not prepare the column query.');
+			}
+			$database = $this->database;
+			$name = (string) $table;
+			$stmt->bind_param('ss', $database, $name);
+			if (!$stmt->execute()) {
+				throw new Exception('Could not read the table columns.');
+			}
+
+			$result = $stmt->get_result();
+			$columns = array();
+			while ($row = $result->fetch_assoc()) {
+				$columns[] = (string) $row['COLUMN_NAME'];
+			}
+			$stmt->close();
+
+			return $columns;
 		} finally {
 			$this->disconnect();
 		}

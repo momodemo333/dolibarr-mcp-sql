@@ -118,6 +118,45 @@ class SqlCapability implements \DolibarrMcp\Sql\SqlCapabilityInterface
 	}
 
 	/**
+	 * Names of every readable table, without their columns.
+	 *
+	 * @return array<int, string>
+	 */
+	public function listTables(): array
+	{
+		$policy = $this->policy;
+
+		return $this->gateway->listTables(static function ($table) use ($policy) {
+			return $policy->isTableAllowed($table);
+		});
+	}
+
+	/**
+	 * Real column names of one table, used to decide SELECT *.
+	 *
+	 * Returns an empty array for a table that does not exist or that the policy
+	 * refuses: the caller only asks in order to find a forbidden column, and a
+	 * refused table has already been rejected by then.
+	 *
+	 * @param  string $table Exact table name
+	 * @return array<int, string>
+	 */
+	public function listColumns(string $table): array
+	{
+		if (!$this->policy->isTableAllowed($table)) {
+			return array();
+		}
+
+		try {
+			return $this->gateway->listColumns($table);
+		} catch (\Throwable $e) {
+			// Unknown columns must never read as "no forbidden column", so the
+			// failure is surfaced rather than silently allowing the star.
+			throw $e;
+		}
+	}
+
+	/**
 	 * Record an attempt refused before any database access.
 	 *
 	 * Metadata only, and never raises: the caller is already being refused, and
@@ -208,10 +247,12 @@ class SqlCapability implements \DolibarrMcp\Sql\SqlCapabilityInterface
 
 		// An untraceable query is worse than a refused one: if the trail cannot
 		// be written, the result is not returned.
+		// The audit column is an integer; only the answer to the caller keeps
+		// the fractional milliseconds.
 		$recorded = $this->audit->record(
 			(int) $this->user->id,
 			$validatedSql,
-			$outcome['duration_ms'],
+			(int) round($outcome['duration_ms']),
 			$outcome['row_count'],
 			$outcome['bytes'],
 			true,

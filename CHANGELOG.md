@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.0] - 2026-08-26
+
+### Added
+- `SqlGateway::listTables()` / `SqlCapability::listTables()` — table names only,
+  read from `information_schema.TABLES`. Answering "what is in this database"
+  through the columns view meant building ~380 KB and truncating it, so the
+  answer silently stopped part-way through the alphabet.
+- `SqlGateway::listColumns()` / `SqlCapability::listColumns()` — the real
+  columns of one table, which is what makes `SELECT *` decidable rather than
+  refused on principle.
+
+### Fixed
+- **An exact table name now means that table.** `describeSchema('llx_facture')`
+  matched as a prefix and returned llx_facture, llx_facturedet,
+  llx_facture_extrafields and a dozen more — enough to break a client's
+  response limit. Exact matches win; the prefix behaviour is kept for a name
+  that matches no table.
+- **`duration_ms` is fractional.** Rounded to an int, every fast query reported
+  0 ms, which reads as a timer that was never wired. The audit column stays an
+  integer.
+
 ## [1.0.0] - 2026-08-25
 
 Initial release, extracted from emMCP 1.2.0 so that emMCP and Dalfred share one
