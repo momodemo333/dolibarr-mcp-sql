@@ -397,6 +397,28 @@ class SqlGateway
 		if (preg_match('/^\s*\(*\s*(SELECT|WITH)\b/i', (string) $sql) !== 1) {
 			throw new Exception('Only SELECT and WITH statements can be executed by this gateway.');
 		}
+		// Second line of defence for the MySQL 8 row constructors the
+		// validator's parser does not model (TABLE t, VALUES ROW()): they read
+		// a table the policy never saw. Checked with literals and comments
+		// blanked, so a value such as 'Table ronde' stays allowed.
+		if (preg_match('/(?<![\w$`.])(TABLE|VALUES|HANDLER|LATERAL)(?![\w$`])/i', self::blankLiteralsAndComments((string) $sql)) === 1) {
+			throw new Exception('This statement form is not allowed by this gateway.');
+		}
+	}
+
+	/**
+	 * Blank string literals, quoted identifiers and comments (same length).
+	 *
+	 * @param string $sql Statement
+	 * @return string
+	 */
+	public static function blankLiteralsAndComments($sql)
+	{
+		$pattern = '/\'(?:[^\'\\\\]|\\\\.|\'\')*\'|"(?:[^"\\\\]|\\\\.|"")*"|`(?:[^`]|``)*`|\/\*.*?\*\/|(?:--|#)[^\n]*/s';
+
+		return (string) preg_replace_callback($pattern, function ($m) {
+			return str_repeat(' ', strlen($m[0]));
+		}, $sql);
 	}
 
 	/**
@@ -412,6 +434,10 @@ class SqlGateway
 	{
 		global $dolibarr_main_db_host, $dolibarr_main_db_port, $dolibarr_main_db_name;
 		global $dolibarr_main_db_user, $dolibarr_main_db_pass, $dolibarr_main_db_type;
+		// Optional dedicated account (defence in depth), set in conf/conf.php:
+		// $dolibarr_mcp_sql_user / $dolibarr_mcp_sql_pass. Kept in conf.php on
+		// purpose, never in llx_const, which a SQL caller could try to read.
+		global $dolibarr_mcp_sql_user, $dolibarr_mcp_sql_pass;
 
 		if (!empty($dolibarr_main_db_type) && strpos($dolibarr_main_db_type, 'mysql') === false) {
 			throw new Exception('Read-only SQL access requires MySQL or MariaDB.');
@@ -423,10 +449,11 @@ class SqlGateway
 		$port = !empty($dolibarr_main_db_port) ? (int) $dolibarr_main_db_port : 3306;
 		$this->database = (string) $dolibarr_main_db_name;
 
+		$dedicated = !empty($dolibarr_mcp_sql_user);
 		$link = @new mysqli(
 			$dolibarr_main_db_host,
-			(string) $dolibarr_main_db_user,
-			(string) $dolibarr_main_db_pass,
+			$dedicated ? (string) $dolibarr_mcp_sql_user : (string) $dolibarr_main_db_user,
+			$dedicated ? (string) $dolibarr_mcp_sql_pass : (string) $dolibarr_main_db_pass,
 			$this->database,
 			$port
 		);

@@ -34,7 +34,8 @@ feature stayed switched off in practice, so the guarantee lives in software:
    anything else does not.
 3. `SqlPolicy` is applied to every table, column and function in the tree —
    credential columns are refused wherever they appear, whatever the alias.
-4. `SqlGateway` refuses anything that is not a SELECT or WITH before it reaches
+4. `SqlGateway` refuses anything that is not a SELECT or WITH (and the MySQL 8
+   `TABLE` / `VALUES` forms the parser does not model) before it reaches
    the driver, then runs it inside `START TRANSACTION READ ONLY`, on a session
    of its own, with a mandatory statement timeout and row/byte caps.
 
@@ -63,3 +64,25 @@ tools from discovery entirely, so they never appear in `tools/list`.
 ## License
 
 GPL-3.0-or-later.
+
+## Optional: a dedicated read-only account (defence in depth)
+
+Not required, but recommended on MySQL 8 or wherever the SQL feature is open
+to several users. Create an account that can only `SELECT` the tables you want
+readable, then name it in `conf/conf.php` (never in a Dolibarr constant):
+
+```sql
+CREATE USER 'dolibarr_mcp_ro'@'localhost' IDENTIFIED BY '<long random password>';
+GRANT SELECT ON dolibarr.llx_societe TO 'dolibarr_mcp_ro'@'localhost';
+GRANT SELECT ON dolibarr.llx_facture TO 'dolibarr_mcp_ro'@'localhost';
+-- ... one line per table; never llx_const, llx_user, llx_*oauth*, llx_*log*, llx_*audit*
+```
+
+```php
+// conf/conf.php
+$dolibarr_mcp_sql_user = 'dolibarr_mcp_ro';
+$dolibarr_mcp_sql_pass = '<long random password>';
+```
+
+The gateway then opens its session with this account instead of Dolibarr's;
+every software check above still applies.

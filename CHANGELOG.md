@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.2] - 2026-12-07
+
+### Security
+- The gateway also refuses the MySQL 8 `TABLE` and `VALUES` statement forms
+  (and `HANDLER`, `LATERAL`), checked outside literals and comments: second
+  line of defence behind the validator of dolibarr-mcp-server 2.9.0.
+- Optional dedicated read-only database account, named in `conf/conf.php`
+  (`$dolibarr_mcp_sql_user`, `$dolibarr_mcp_sql_pass`). Unset, nothing changes.
+
 ## [1.1.0] - 2026-08-26
 
 ### Added
